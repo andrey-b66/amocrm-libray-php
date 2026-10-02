@@ -145,7 +145,12 @@ final class ApiClientTest extends FakeAmocrmTestCase
         $exception = self::exceptionFrom(fn () => $this->client()->post('api/v4/leads', [['price' => 1]]));
 
         self::assertInstanceOf(ApiException::class, $exception);
-        self::assertSame('amoCRM отклонила данные запроса. Поле name обязательно', $exception->getMessage());
+        // Ответ целиком: какое поле не прошло, видно только в `validation-errors`.
+        self::assertSame(
+            'amoCRM отклонила данные запроса. Ответ: {"title":"Bad Request","detail":"Поле name обязательно",'
+            . '"validation-errors":[{"request_id":"0","errors":[{"path":"name"}]}]}',
+            $exception->getMessage(),
+        );
         self::assertSame('a614076704b6a3a3c4a8f15eca606239', $exception->getRequestId());
         self::assertSame(400, $exception->getStatusCode());
         self::assertSame(400, $exception->getCode());
@@ -153,6 +158,16 @@ final class ApiClientTest extends FakeAmocrmTestCase
         self::assertSame('api/v4/leads', $exception->getEndpoint());
         self::assertSame($responseData, $exception->getResponseData());
         self::assertSame($responseData['validation-errors'], $exception->getValidationErrors());
+    }
+
+    public function testNonJsonErrorBodyStaysOutOfMessage(): void
+    {
+        $this->respondRaw('<html>502 Bad Gateway</html>', 502);
+
+        $exception = self::exceptionFrom(fn () => $this->client()->get('api/v4/leads'));
+
+        self::assertInstanceOf(ApiException::class, $exception);
+        self::assertSame('Сервис amoCRM временно недоступен.', $exception->getMessage());
     }
 
     /** @dataProvider errorStatuses */

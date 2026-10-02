@@ -92,9 +92,14 @@ final class CallTest extends FakeAmocrmTestCase
             'ошибка валидации' => [
                 400,
                 ['title' => 'Bad Request', 'detail' => 'Request validation failed', 'validation-errors' => []],
-                'amoCRM отклонила данные запроса. Request validation failed',
+                'amoCRM отклонила данные запроса. Ответ: '
+                . '{"title":"Bad Request","detail":"Request validation failed","validation-errors":[]}',
             ],
-            'токен' => [401, ['detail' => 'Неверный логин или пароль'], 'Токен amoCRM истёк, недействителен или отозван. Неверный логин или пароль'],
+            'токен' => [
+                401,
+                ['detail' => 'Неверный логин или пароль'],
+                'Токен amoCRM истёк, недействителен или отозван. Ответ: {"detail":"Неверный логин или пароль"}',
+            ],
         ];
     }
 

@@ -248,16 +248,16 @@ final class ApiClient
         );
     }
 
-    /** Текст ошибки по HTTP-коду, дополненный пояснением `detail` из ответа amoCRM. */
+    /** Текст ошибки по HTTP-коду, дополненный ответом amoCRM целиком. */
     private function errorMessage(int $statusCode, array $responseData): string
     {
         $message = self::ERROR_MESSAGES[$statusCode]
             ?? ($statusCode >= 500 ? 'Сервис amoCRM временно недоступен.' : "amoCRM вернула HTTP-ошибку $statusCode.");
 
-        $detail = $responseData['detail'] ?? null;
-
-        if (is_string($detail) && trim($detail) !== '') {
-            $message .= ' ' . trim($detail);
+        // Целиком, а не только `detail`: там лишь «Request validation failed», а какое поле
+        // не прошло — в `validation-errors`. Тело не в JSON (страница ошибки прокси) не добавляется.
+        if ($responseData !== []) {
+            $message .= ' Ответ: ' . json_encode($responseData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         }
 
         return $message;
