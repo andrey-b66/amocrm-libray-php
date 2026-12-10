@@ -4,142 +4,312 @@ declare(strict_types=1);
 
 namespace Amocrm\Repository;
 
-use Amocrm\Client\ApiClient;
-use Amocrm\Support\EntityType;
+use Amocrm\AmocrmException;
+use Amocrm\Client;
 
-/**
- * Связи между контактами, сделками и компаниями. Связь видна с обеих сторон;
- * чтение отдаёт ID, а сами сущности загружают их репозитории.
- *
- * Пример: $contactIds = $amocrm->links()->findLinkedIds('leads', $leadId, 'contacts');
- *         $contacts = $amocrm->contacts()->findByIds($contactIds);
- */
-final class Link
+/** @see https://www.amocrm.ru/developers/content/crm_platform/entity-links-api */
+class Link
 {
-    private ApiClient $client;
+	private Client $client;
 
-    /** Обычно репозиторий берут у фасада: $amocrm->links(). */
-    public function __construct(ApiClient $apiClient)
-    {
-        $this->client = $apiClient;
-    }
+	/**
+	 * Принимает клиент amoCRM. Создаёт репозиторий связей для этого клиента.
+	 *
+	 * Пример создания репозитория с готовым клиентом amoCRM
+	 *
+	 *     $links = new \Amocrm\Repository\Link($client);
+	 *
+	 * @param Client $client Настроенный HTTP-клиент с доменом аккаунта и токеном amoCRM.
+	 */
+	public function __construct(Client $client)
+	{
+		$this->client = $client;
+	}
 
-    /** Привязать контакт к сделке; $isMain — сделать главным, null — решает amoCRM. */
-    public function linkContactToLead(int $contactId, int $leadId, ?bool $isMain = null): array
-    {
-        $metadata = $isMain === null ? [] : ['is_main' => $isMain];
+	/**
+	 * Получает связи одной сущности через GET /api/v4/{entity_type}/{entity_id}/links.
+	 *
+	 * Пример проверки связи между сделкой 10 и контактом 20
+	 *
+	 * 	$found = $links->findById('leads', 10, [
+	 * 		'to_entity_type' => 'contacts',
+	 * 		'to_entity_id' => 20,
+	 * 	]);
+	 *
+	 * Передайте to_entity_type и to_entity_id вместе. Для товара можно отфильтровать по to_catalog_id. Без
+	 * фильтра возвращаются связи заданной сущности.
+	 *
+	 * Пример результата в PHP. Показаны основные поля.
+	 *
+	 * 	[
+	 * 		[
+	 * 			'to_entity_id' => 20,
+	 * 			'to_entity_type' => 'contacts',
+	 * 			'metadata' => [
+	 * 				'main_contact' => true,
+	 * 			],
+	 * 		],
+	 * 	]
+	 *
+	 * @param string $entityType Тип основной сущности, например 'leads', 'contacts', 'companies' или 'customers'.
+	 * @param int $entityId ID основной сущности.
+	 * @param array $filter Фильтр по связям. Передайте to_entity_id и to_entity_type вместе или укажите to_catalog_id.
+	 * @return array[] Список связей с ID и типом связанной сущности (to_entity_id, to_entity_type) и её metadata.
+	 *                 Если в ответе нет связей, возвращается [].
+	 * @throws AmocrmException При ошибке запроса к amoCRM.
+	 */
+	public function findById(string $entityType, int $entityId, array $filter = []): array
+	{
+		// Собираем адрес основной сущности и добавляем фильтр по её связям.
+		$path = '/api/v4/' . rawurlencode($entityType) . '/' . $entityId . '/links';
+		$query = http_build_query(['filter' => $filter], '', '&', PHP_QUERY_RFC3986);
 
-        return $this->link(EntityType::LEAD, $leadId, EntityType::CONTACT, $contactId, $metadata);
-    }
+		if ($query !== '') {
+			$path .= '?' . $query;
+		}
 
-    /** Привязать компанию к сделке. */
-    public function linkCompanyToLead(int $companyId, int $leadId): array
-    {
-        return $this->link(EntityType::LEAD, $leadId, EntityType::COMPANY, $companyId);
-    }
+		$response = $this->client->request('GET', $path);
 
-    /** Привязать контакт к компании. */
-    public function linkContactToCompany(int $contactId, int $companyId): array
-    {
-        return $this->link(EntityType::COMPANY, $companyId, EntityType::CONTACT, $contactId);
-    }
+		return $response['_embedded']['links'] ?? [];
+	}
 
-    /** Отвязать контакт от сделки. */
-    public function unlinkContactFromLead(int $contactId, int $leadId): void
-    {
-        $this->unlink(EntityType::LEAD, $leadId, EntityType::CONTACT, $contactId);
-    }
+	/**
+	 * Получает связи нескольких сущностей одного типа через GET /api/v4/{entity_type}/links.
+	 *
+	 * Пример получения связей сделок 10 и 11. В результате entity_id показывает, к какой сделке относится связь.
+	 *
+	 * 	$found = $links->findByIds('leads', [
+	 * 		10,
+	 * 		11,
+	 * 	]);
+	 *
+	 * Укажите список ID основных сущностей. Чтобы получить только связи с элементами каталога,
+	 * передайте его ID в to_catalog_id.
+	 *
+	 * Пример результата в PHP. Показаны основные поля.
+	 *
+	 * 	[
+	 * 		[
+	 * 			'entity_id' => 10,
+	 * 			'entity_type' => 'leads',
+	 * 			'to_entity_id' => 20,
+	 * 			'to_entity_type' => 'contacts',
+	 * 			'metadata' => [
+	 * 				'main_contact' => true,
+	 * 			],
+	 * 		],
+	 * 	]
+	 *
+	 * @param string $entityType Тип основных сущностей, например 'leads', 'contacts', 'companies' или 'customers'.
+	 * @param int[] $ids Список ID основных сущностей.
+	 * @param array $filter Фильтр по связям. Передайте to_entity_id и to_entity_type вместе или укажите to_catalog_id.
+	 * @return array[] Список связей. В каждой записи есть ID основной сущности (entity_id) и данные связанной сущности.
+	 *                 Если список ID пустой или в ответе нет связей, возвращается [].
+	 * @throws AmocrmException При ошибке запроса к amoCRM.
+	 */
+	public function findByIds(string $entityType, array $ids, array $filter = []): array
+	{
+		// Для массового чтения API требует хотя бы один ID основной сущности.
+		if ($ids === []) {
+			return [];
+		}
 
-    /** Отвязать компанию от сделки. */
-    public function unlinkCompanyFromLead(int $companyId, int $leadId): void
-    {
-        $this->unlink(EntityType::LEAD, $leadId, EntityType::COMPANY, $companyId);
-    }
+		// Передаём ID основных сущностей вместе с дополнительным фильтром по связям.
+		$filter['entity_id'] = $ids;
+		$query = http_build_query(['filter' => $filter], '', '&', PHP_QUERY_RFC3986);
+		$response = $this->client->request('GET', '/api/v4/' . rawurlencode($entityType) . '/links?' . $query);
 
-    /** Отвязать контакт от компании. */
-    public function unlinkContactFromCompany(int $contactId, int $companyId): void
-    {
-        $this->unlink(EntityType::COMPANY, $companyId, EntityType::CONTACT, $contactId);
-    }
+		return $response['_embedded']['links'] ?? [];
+	}
 
-    /**
-     * Получить ID связанных сущностей типа $targetType.
-     *
-     * Пример: findLinkedIds('contacts', $contactId, 'leads')
-     */
-    public function findLinkedIds(string $entityType, int $entityId, string $targetType): array
-    {
-        $targetType = EntityType::validate($targetType);
-        $ids = [];
+	/**
+	 * Привязывает сущности к одной основной сущности через POST /api/v4/{entity_type}/{entity_id}/link.
+	 *
+	 * Пример привязки двух контактов к сделке 10. ID сделки передаём вторым аргументом.
+	 *
+	 * 	$created = $links->link('leads', 10, [
+	 * 		[
+	 * 			'to_entity_type' => 'contacts',
+	 * 			'to_entity_id' => 20,
+	 * 		],
+	 * 		[
+	 * 			'to_entity_type' => 'contacts',
+	 * 			'to_entity_id' => 21,
+	 * 		],
+	 * 	]);
+	 *
+	 * Для товара используйте to_entity_type = catalog_elements и metadata с catalog_id, quantity и при
+	 * необходимости price_id. Чтобы сделать контакт главным, передайте is_main со значением true внутри metadata.
+	 *
+	 * Пример результата в PHP. Показаны основные поля.
+	 *
+	 * 	[
+	 * 		[
+	 * 			'entity_id' => 10,
+	 * 			'entity_type' => 'leads',
+	 * 			'to_entity_id' => 20,
+	 * 			'to_entity_type' => 'contacts',
+	 * 		],
+	 * 		[
+	 * 			'entity_id' => 10,
+	 * 			'entity_type' => 'leads',
+	 * 			'to_entity_id' => 21,
+	 * 			'to_entity_type' => 'contacts',
+	 * 		],
+	 * 	]
+	 *
+	 * @param string $entityType Тип основной сущности, например 'leads'.
+	 * @param int $entityId ID основной сущности.
+	 * @param array $data Список связей. Для каждой укажите to_entity_id и to_entity_type.
+	 *                    В metadata можно передать is_main для главного контакта или catalog_id для элемента списка.
+	 * @return array[] Список созданных связей. Для главного контакта amoCRM возвращает metadata['main_contact'].
+	 *                 Если передан пустой список, возвращается [].
+	 * @throws AmocrmException При ошибке запроса к amoCRM.
+	 */
+	public function link(string $entityType, int $entityId, array $data): array
+	{
+		// Пропускаем пустой список и отправляем готовые данные связей в amoCRM.
+		if ($data === []) {
+			return [];
+		}
 
-        foreach ($this->findLinks($entityType, $entityId) as $link) {
-            $targetId = $link['to_entity_id'] ?? null;
+		$path = '/api/v4/' . rawurlencode($entityType) . '/' . $entityId . '/link';
+		$response = $this->client->request('POST', $path, $data);
 
-            if (($link['to_entity_type'] ?? null) === $targetType && is_int($targetId)) {
-                $ids[] = $targetId;
-            }
-        }
+		return $response['_embedded']['links'] ?? [];
+	}
 
-        return $ids;
-    }
+	/**
+	 * Привязывает сущности к нескольким сущностям одного типа через POST /api/v4/{entity_type}/link.
+	 *
+	 * Пример привязки контакта 20 к сделке 10 и контакта 21 к сделке 11. ID сделки указываем в entity_id каждой записи.
+	 *
+	 * 	$created = $links->linkMany('leads', [
+	 * 		[
+	 * 			'entity_id' => 10,
+	 * 			'to_entity_type' => 'contacts',
+	 * 			'to_entity_id' => 20,
+	 * 		],
+	 * 		[
+	 * 			'entity_id' => 11,
+	 * 			'to_entity_type' => 'contacts',
+	 * 			'to_entity_id' => 21,
+	 * 		],
+	 * 	]);
+	 *
+	 * В каждой записи entity_id задаёт основную сущность. Данные привязки задаются to_entity_id и
+	 * to_entity_type, а metadata имеет тот же формат, что и в link().
+	 *
+	 * Пример результата в PHP. Показаны основные поля.
+	 *
+	 * 	[
+	 * 		[
+	 * 			'entity_id' => 10,
+	 * 			'entity_type' => 'leads',
+	 * 			'to_entity_id' => 20,
+	 * 			'to_entity_type' => 'contacts',
+	 * 		],
+	 * 		[
+	 * 			'entity_id' => 11,
+	 * 			'entity_type' => 'leads',
+	 * 			'to_entity_id' => 21,
+	 * 			'to_entity_type' => 'contacts',
+	 * 		],
+	 * 	]
+	 *
+	 * @param string $entityType Тип основных сущностей, например 'leads'.
+	 * @param array $data Список связей. Для каждой укажите entity_id, to_entity_id и to_entity_type.
+	 *                    Дополнительные параметры связи передаются в metadata.
+	 * @return array[] Список созданных связей с ID основной и связанной сущности. Пустой вход возвращает [].
+	 * @throws AmocrmException При ошибке запроса к amoCRM.
+	 */
+	public function linkMany(string $entityType, array $data): array
+	{
+		// Пропускаем пустой список и отправляем все связи в массовый метод API.
+		if ($data === []) {
+			return [];
+		}
 
-    /**
-     * Получить ID главного контакта сделки; null, если его нет.
-     *
-     * Пример: findMainContactId($leadId)
-     */
-    public function findMainContactId(int $leadId): ?int
-    {
-        foreach ($this->findLinks(EntityType::LEAD, $leadId) as $link) {
-            $contactId = $link['to_entity_id'] ?? null;
+		$response = $this->client->request('POST', '/api/v4/' . rawurlencode($entityType) . '/link', $data);
 
-            if (($link['to_entity_type'] ?? null) !== EntityType::CONTACT) {
-                continue;
-            }
+		return $response['_embedded']['links'] ?? [];
+	}
 
-            // При чтении признак главного контакта называется `main_contact`, а не `is_main`.
-            if (($link['metadata']['main_contact'] ?? false) === true && is_int($contactId)) {
-                return $contactId;
-            }
-        }
+	/**
+	 * Отвязывает сущности от одной основной сущности через POST /api/v4/{entity_type}/{entity_id}/unlink.
+	 *
+	 * Пример отвязки двух контактов от сделки 10
+	 *
+	 * 	$links->unlink('leads', 10, [
+	 * 		[
+	 * 			'to_entity_type' => 'contacts',
+	 * 			'to_entity_id' => 20,
+	 * 		],
+	 * 		[
+	 * 			'to_entity_type' => 'contacts',
+	 * 			'to_entity_id' => 21,
+	 * 		],
+	 * 	]);
+	 *
+	 * Для отвязки элемента списка передайте to_entity_type = catalog_elements и metadata['catalog_id']. В
+	 * metadata можно указать updated_by для действия от имени пользователя.
+	 *
+	 * Результат вызова
+	 *
+	 * HTTP 204 без тела. Метод возвращает void.
+	 *
+	 * @param string $entityType Тип основной сущности, например 'leads'.
+	 * @param int $entityId ID основной сущности.
+	 * @param array $data Список связей. Для каждой укажите to_entity_id и to_entity_type.
+	 *                    Для элемента списка укажите metadata['catalog_id'].
+	 * @return void При успешной отвязке API отвечает HTTP 204. Пустой список пропускается.
+	 * @throws AmocrmException При ошибке запроса к amoCRM.
+	 */
+	public function unlink(string $entityType, int $entityId, array $data): void
+	{
+		// Отправляем только непустой список связей для отвязки.
+		if ($data !== []) {
+			$path = '/api/v4/' . rawurlencode($entityType) . '/' . $entityId . '/unlink';
+			$this->client->request('POST', $path, $data);
+		}
+	}
 
-        return null;
-    }
-
-    /** Все связи сущности. Фильтров и страниц у этого метода amoCRM нет — приходят все сразу. */
-    private function findLinks(string $entityType, int $entityId): array
-    {
-        $entityType = EntityType::validate($entityType);
-        $response = $this->client->get("api/v4/$entityType/$entityId/links");
-
-        return $response['_embedded']['links'] ?? [];
-    }
-
-    /** Создать связь и вернуть её из ответа amoCRM. */
-    private function link(
-        string $sourceType,
-        int $sourceId,
-        string $targetType,
-        int $targetId,
-        array $metadata = []
-    ): array {
-        $payload = ['to_entity_id' => $targetId, 'to_entity_type' => $targetType];
-
-        if ($metadata !== []) {
-            $payload['metadata'] = $metadata;
-        }
-
-        $response = $this->client->post("api/v4/$sourceType/$sourceId/link", [$payload]);
-
-        return $response['_embedded']['links'][0] ?? [];
-    }
-
-    /** Снять связь. */
-    private function unlink(string $sourceType, int $sourceId, string $targetType, int $targetId): void
-    {
-        $this->client->post(
-            "api/v4/$sourceType/$sourceId/unlink",
-            [['to_entity_id' => $targetId, 'to_entity_type' => $targetType]],
-        );
-    }
+	/**
+	 * Отвязывает сущности от нескольких сущностей одного типа через POST /api/v4/{entity_type}/unlink.
+	 *
+	 * Пример отвязки контакта 20 от сделки 10 и контакта 21 от сделки 11
+	 *
+	 * 	$links->unlinkMany('leads', [
+	 * 		[
+	 * 			'entity_id' => 10,
+	 * 			'to_entity_type' => 'contacts',
+	 * 			'to_entity_id' => 20,
+	 * 		],
+	 * 		[
+	 * 			'entity_id' => 11,
+	 * 			'to_entity_type' => 'contacts',
+	 * 			'to_entity_id' => 21,
+	 * 		],
+	 * 	]);
+	 *
+	 * Для отвязки элемента списка передайте to_entity_type = catalog_elements и metadata['catalog_id']. В
+	 * metadata можно указать updated_by для действия от имени пользователя.
+	 *
+	 * Результат вызова
+	 *
+	 * HTTP 204 без тела. Метод возвращает void.
+	 *
+	 * @param string $entityType Тип основных сущностей, например 'leads'.
+	 * @param array $data Список связей. Для каждой укажите entity_id, to_entity_id и to_entity_type.
+	 *                    Для элемента списка укажите metadata['catalog_id'].
+	 * @return void При успешной отвязке API отвечает HTTP 204. Пустой список пропускается.
+	 * @throws AmocrmException При ошибке запроса к amoCRM.
+	 */
+	public function unlinkMany(string $entityType, array $data): void
+	{
+		// Отправляем только непустой список в массовый метод отвязки.
+		if ($data !== []) {
+			$this->client->request('POST', '/api/v4/' . rawurlencode($entityType) . '/unlink', $data);
+		}
+	}
 }
